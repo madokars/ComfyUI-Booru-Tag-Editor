@@ -5,18 +5,20 @@ import { api } from "../../scripts/api.js";
 import { allGraphNodes, promptNodesForGraphNode } from "./graph.js";
 import { installGalleryBridge, linkedGallery, snapshotForGallery, watchGallery } from "./gallery_bridge.js";
 import { routeEditorTriggerAsText } from "./lora_prompt_routing.js";
-import { addTags, applySnapshot, executionPayload, moveTag, normalizeState, promptText, updateTag } from "./model.js";
+import { addMappedTag, addTags, applySnapshot, executionPayload, moveTag, normalizeState, promptText, updateTag } from "./model.js";
 
 const EDITOR = "BooruGalleryTagEditor";
 const GALLERY = "BooruGalleryNode";
 const PROPERTY = "booruGalleryTagEditorState";
 const TRANSLATE_API = "/booru-gallery-tag-editor/translate";
 const LOCAL_TRANSLATE_API = "/booru-gallery-tag-editor/local-translations";
+const TAG_SEARCH_API = "/booru-gallery-tag-editor/tag-search";
 const FALLBACK_TRANSLATE_API = "/autocomplete-plus/translation/resolve-stream";
 const PROMPT_ASSISTANT_APIS = ["/ComfyUI-Prompt-Assistant/api", "/prompt-assistant/api"];
 const CATEGORY_CODES = { general: 0, artist: 1, copyright: 3, character: 4, meta: 5 };
 const DEFAULT_SIZE = [520, 420];
 const MIN_SIZE = [400, 300];
+const SEARCH_BATCH_SIZE = 80;
 let widgetInstance = 0;
 let promptAssistantBase = "";
 
@@ -31,7 +33,10 @@ const TEXT = {
 	copyFailed: zh ? "复制标签失败" : "Failed to copy tags",
 	reset: zh ? "重新同步" : "Resync",
 	empty: zh ? "在已连接的画廊中选择图片，或在下方添加标签。" : "Select an image in the connected Gallery, or add a tag below.",
-	add: zh ? "输入标签，按 Enter 添加" : "Type tags and press Enter",
+	add: zh ? "输入中文联想或英文标签，按 Enter 添加" : "Type Chinese to search or English tags to add",
+	searching: zh ? "正在搜索本地映射…" : "Searching local tags…",
+	searchCount: (n) => zh ? `找到 ${n.toLocaleString()} 个本地 Tag` : `${n.toLocaleString()} local tags found`,
+	searchEmpty: zh ? "本地映射中没有匹配项" : "No matching local tags",
 	count: (n) => zh ? `${n} 个标签` : `${n} tags`,
 	order: zh ? "拖动标签可调整输出顺序" : "Drag tags to change output order",
 	zhReadOnly: zh ? "中文为翻译预览；切换到 EN 后编辑英文标签" : "Chinese is a translation preview; switch to EN to edit English tags",
@@ -112,6 +117,7 @@ function installResizePassthrough(node, root) {
 
 function createView(node, runtime) {
 	const root = element("div", "bgte-root");
+	root.setAttribute("data-capture-wheel", "true");
 	const toolbar = element("header", "bgte-toolbar");
 	const status = element("span", "bgte-status");
 	const statusDot = element("i"); const statusText = element("span"); status.append(statusDot, statusText);
@@ -123,7 +129,12 @@ function createView(node, runtime) {
 	toolbar.append(status, languages, copy, translate, reset);
 	const scroll = element("div", "bgte-scroll"); scroll.tabIndex = 0;
 	const list = element("div", "bgte-list"); const empty = element("p", "bgte-empty", TEXT.empty); scroll.append(list, empty);
-	const addRow = element("div", "bgte-add"); const addInput = element("input"); addInput.type = "text"; addInput.placeholder = TEXT.add; addInput.autocomplete = "off"; addRow.append("＋", addInput);
+	const addRow = element("div", "bgte-add"); const addInput = element("input"); addInput.type = "text"; addInput.placeholder = TEXT.add; addInput.autocomplete = "off";
+	addInput.setAttribute("role", "combobox"); addInput.setAttribute("aria-autocomplete", "list"); addInput.setAttribute("aria-expanded", "false");
+	const suggestions = element("section", "bgte-suggestions"); suggestions.hidden = true;
+	const suggestionStatus = element("div", "bgte-suggestion-status");
+	const suggestionList = element("div", "bgte-suggestion-list"); suggestionList.setAttribute("role", "listbox"); suggestionList.tabIndex = -1;
+	suggestions.append(suggestionStatus, suggestionList); addRow.append("＋", addInput, suggestions);
 	const footer = element("footer", "bgte-footer"); const count = element("span"); const hint = element("span", "bgte-hint"); footer.append(count, hint);
 	root.append(toolbar, scroll, addRow, footer); guardClipboard(root);
 
@@ -132,6 +143,61 @@ function createView(node, runtime) {
 		if (language === "zh") void runtime.localize();
 	};
 	enButton.addEventListener("click", () => setLanguage("en")); zhButton.addEventListener("click", () => setLanguage("zh"));
+	let searchResults = []; let renderedResults = 0; let activeResult = -1; let suggestionPointerActive = false;
+	const countFormat = new Intl.NumberFormat();
+	const closeSuggestions = () => {
+		suggestions.hidden = true; addInput.setAttribute("aria-expanded", "false");
+		searchResults = []; renderedResults = 0; activeResult = -1; suggestionList.replaceChildren();
+	};
+	const setActiveResult = (index) => {
+		if (!searchResults.length) { activeResult = -1; return; }
+		activeResult = Math.max(0, Math.min(index, searchResults.length - 1));
+		while (renderedResults <= activeResult) appendSuggestionBatch();
+		for (const child of suggestionList.children) child.classList.toggle("is-active", Number(child.dataset.index) === activeResult);
+		suggestionList.querySelector(`[data-index="${activeResult}"]`)?.scrollIntoView?.({ block: "nearest" });
+	};
+	const chooseSuggestion = (index) => {
+		const result = searchResults[index]; if (!result) return;
+		suggestionPointerActive = false; commit(node, addMappedTag(stateFor(node), result)); addInput.value = ""; closeSuggestions(); addInput.focus({ preventScroll: true });
+	};
+	function appendSuggestionBatch() {
+		const end = Math.min(renderedResults + SEARCH_BATCH_SIZE, searchResults.length);
+		for (let index = renderedResults; index < end; index += 1) {
+			const result = searchResults[index];
+			const option = element("button", `bgte-suggestion is-${result.category || "general"}`); option.type = "button"; option.dataset.index = String(index); option.setAttribute("role", "option");
+			const translation = element("span", "bgte-suggestion-translation", result.translation);
+			const detail = element("span", "bgte-suggestion-detail", `${result.text} · ${result.category || "general"} · ${countFormat.format(Number(result.post_count) || 0)}`);
+			option.append(translation, detail); option.addEventListener("pointerdown", (event) => { event.preventDefault(); chooseSuggestion(index); });
+			suggestionList.append(option);
+		}
+		renderedResults = end;
+	};
+	const scheduleSearch = () => {
+		const query = addInput.value.trim(); runtime.searchSequence += 1; const sequence = runtime.searchSequence;
+		runtime.searchTimer && clearTimeout(runtime.searchTimer); runtime.searchTimer = null; runtime.searchAbort?.abort();
+		if (!query) { closeSuggestions(); return; }
+		suggestions.hidden = false; addInput.setAttribute("aria-expanded", "true"); suggestionStatus.textContent = TEXT.searching; suggestionList.replaceChildren();
+		runtime.searchTimer = setTimeout(() => void (async () => {
+			const controller = new AbortController(); runtime.searchAbort = controller;
+			try {
+				const response = await api.fetchApi(TAG_SEARCH_API, {
+					method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query }), signal: controller.signal,
+				});
+				const data = await response.json().catch(() => ({}));
+				if (!response.ok) throw new Error(data.message || `Local tag search HTTP ${response.status}`);
+				if (sequence !== runtime.searchSequence || query !== addInput.value.trim()) return;
+				searchResults = Array.isArray(data.results) ? data.results : []; renderedResults = 0; activeResult = searchResults.length ? 0 : -1; suggestionList.replaceChildren();
+				suggestionStatus.textContent = searchResults.length ? TEXT.searchCount(searchResults.length) : TEXT.searchEmpty;
+				appendSuggestionBatch(); setActiveResult(activeResult);
+			} catch (error) {
+				if (error?.name !== "AbortError" && sequence === runtime.searchSequence) {
+					console.warn("[Booru Gallery Tag Editor] local tag search failed", error); suggestionStatus.textContent = error.message; searchResults = []; suggestionList.replaceChildren();
+				}
+			} finally {
+				if (runtime.searchAbort === controller) runtime.searchAbort = null;
+			}
+		})(), 160);
+	};
 	copy.addEventListener("click", () => void (async () => {
 		const value = promptText(stateFor(node)); if (!value) return;
 		try {
@@ -151,11 +217,34 @@ function createView(node, runtime) {
 		runtime.applySnapshot(snapshotForGallery(gallery));
 	});
 	addInput.addEventListener("keydown", (event) => {
+		if (event.key === "ArrowDown" && searchResults.length) { event.preventDefault(); setActiveResult(activeResult + 1); return; }
+		if (event.key === "ArrowUp" && searchResults.length) { event.preventDefault(); setActiveResult(activeResult - 1); return; }
+		if (event.key === "Escape") { event.preventDefault(); closeSuggestions(); return; }
 		if (event.key !== "Enter") return;
 		event.preventDefault();
+		if (!suggestions.hidden && searchResults.length) { chooseSuggestion(activeResult >= 0 ? activeResult : 0); return; }
 		const values = addInput.value.split(/[,，、\n]+/).map((value) => value.trim()).filter(Boolean);
 		if (!values.length) return;
-		commit(node, addTags(stateFor(node), values)); addInput.value = "";
+		commit(node, addTags(stateFor(node), values)); addInput.value = ""; closeSuggestions();
+	});
+	addInput.addEventListener("input", scheduleSearch);
+	addInput.addEventListener("focus", () => { if (suggestions.hidden && addInput.value.trim()) scheduleSearch(); });
+	addInput.addEventListener("blur", () => setTimeout(() => {
+		if (!suggestionPointerActive && !suggestions.matches(":hover") && !suggestions.contains(document.activeElement)) closeSuggestions();
+	}, 120));
+	for (const type of ["pointerdown", "mousedown", "touchstart"]) suggestions.addEventListener(type, (event) => {
+		event.stopPropagation(); if (!suggestions.hidden) suggestionPointerActive = true;
+	});
+	for (const type of ["pointerup", "pointercancel"]) suggestions.addEventListener(type, (event) => {
+		suggestionPointerActive = false; event.stopPropagation(); if (!suggestions.hidden) addInput.focus({ preventScroll: true });
+	});
+	suggestions.addEventListener("wheel", (event) => {
+		event.preventDefault(); event.stopPropagation();
+		const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? suggestionList.clientHeight : 1;
+		suggestionList.scrollTop += event.deltaY * scale;
+	}, { passive: false });
+	suggestionList.addEventListener("scroll", () => {
+		if (suggestionList.scrollTop + suggestionList.clientHeight >= suggestionList.scrollHeight - 80) appendSuggestionBatch();
 	});
 	scroll.addEventListener("pointerenter", () => {
 		if (!root.contains(document.activeElement) && !document.activeElement?.matches?.("input, textarea, [contenteditable=true]")) scroll.focus({ preventScroll: true });
@@ -361,7 +450,7 @@ function setupEditor(node, initializeSize = false) {
 	if (!isEditor(node) || node._booruGalleryTagEditor) return;
 	stateFor(node);
 	const runtime = {
-		view: null, translating: false, abort: null, localAbort: null, localLookupKey: "", copyState: "", copyTimer: null,
+		view: null, translating: false, abort: null, localAbort: null, localLookupKey: "", searchAbort: null, searchTimer: null, searchSequence: 0, copyState: "", copyTimer: null,
 		applySnapshot(snapshot) {
 			const current = stateFor(node); const next = applySnapshot(current, snapshot);
 			if (next.sourceSignature !== current.sourceSignature) { runtime.localLookupKey = ""; commit(node, next); }
@@ -424,7 +513,7 @@ function setupEditor(node, initializeSize = false) {
 	const previousClone = node.clone;
 	node.clone = function () { const clone = previousClone?.apply(this, arguments); if (clone?.properties?.[PROPERTY]) clone.properties[PROPERTY] = structuredClone(clone.properties[PROPERTY]); return clone; };
 	const previousRemoved = node.onRemoved;
-	node.onRemoved = function () { runtime.abort?.abort(); runtime.localAbort?.abort(); runtime.copyTimer && clearTimeout(runtime.copyTimer); this._booruGalleryTagEditor = null; return previousRemoved?.apply(this, arguments); };
+	node.onRemoved = function () { runtime.abort?.abort(); runtime.localAbort?.abort(); runtime.searchAbort?.abort(); runtime.searchTimer && clearTimeout(runtime.searchTimer); runtime.copyTimer && clearTimeout(runtime.copyTimer); this._booruGalleryTagEditor = null; return previousRemoved?.apply(this, arguments); };
 	if (initializeSize) node.setSize?.([...DEFAULT_SIZE]);
 	runtime.syncConnection();
 }

@@ -97,6 +97,13 @@ export function addTags(value, values, category = "general") {
 	return { ...state, tags };
 }
 
+export function addMappedTag(value, mapped) {
+	const state = normalizeState(value);
+	const next = entry(mapped);
+	if (!next || state.tags.some((tag) => tag.text === next.text) || state.tags.length >= 500) return state;
+	return { ...state, tags: [...state.tags.map((tag) => ({ ...tag })), next] };
+}
+
 export function moveTag(value, from, to) {
 	const state = normalizeState(value);
 	const tags = state.tags.map((tag) => ({ ...tag }));

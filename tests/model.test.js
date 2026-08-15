@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addTags, applySnapshot, executionPayload, gallerySnapshot, galleryTokens, moveTag, promptText, updateTag } from "../js/model.js";
+import { addMappedTag, addTags, applySnapshot, executionPayload, gallerySnapshot, galleryTokens, moveTag, promptText, updateTag } from "../js/model.js";
 
 function gallery() {
 	return {
@@ -44,4 +44,11 @@ test("editing, adding and dragging produce one ordered English execution payload
 	state = { ...state, displayLanguage: "zh", tags: state.tags.map((tag) => ({ ...tag, translation: `中-${tag.text}` })) };
 	assert.deepEqual(executionPayload(state), { version: 1, tags: [{ text: "three" }, { text: "one" }, { text: "two" }] });
 	assert.equal(promptText(state), "three, one, two");
+});
+
+test("a mapped Chinese suggestion adds one English tag with its translation", () => {
+	let state = addMappedTag(null, { text: "white_hair", translation: "白发", category: "general" });
+	state = addMappedTag(state, { text: "white_hair", translation: "白发", category: "general" });
+	assert.deepEqual(state.tags, [{ text: "white_hair", translation: "白发", category: "general" }]);
+	assert.equal(promptText(state), "white_hair");
 });
