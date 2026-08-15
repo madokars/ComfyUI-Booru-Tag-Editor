@@ -6,6 +6,7 @@ const extension = readFileSync(new URL("../js/extension.js", import.meta.url), "
 const bridge = readFileSync(new URL("../js/gallery_bridge.js", import.meta.url), "utf8");
 const loraRouting = readFileSync(new URL("../js/lora_prompt_routing.js", import.meta.url), "utf8");
 const model = readFileSync(new URL("../js/model.js", import.meta.url), "utf8");
+const style = readFileSync(new URL("../js/style.css", import.meta.url), "utf8");
 
 test("the standalone plugin registers its own node and immutable queue payload", () => {
 	assert.match(extension, /BooruGalleryTagEditor/);
@@ -20,6 +21,15 @@ test("the standalone plugin registers its own node and immutable queue payload",
 	assert.match(extension, /execCommand\?\.\("copy"\)/);
 	assert.match(extension, /booru-gallery-tag-editor\/local-translations/);
 	assert.match(extension, /async localize\(\)/);
+	assert.match(extension, /booru-gallery-tag-editor\/tag-search/);
+	assert.match(extension, /SEARCH_BATCH_SIZE/);
+	assert.match(extension, /ArrowDown/);
+	assert.match(extension, /suggestionPointerActive/);
+	assert.match(extension, /WheelEvent\.DOM_DELTA_LINE/);
+	assert.match(extension, /data-capture-wheel/);
+	assert.match(extension, /suggestions\.hidden && addInput\.value\.trim\(\)/);
+	assert.match(style, /\.bgte-suggestions\s*\{[^}]*top:\s*calc\(100% \+ 5px\)/s);
+	assert.match(style, /\.dom-widget:has\(> \.bgte-root\)\s*\{[^}]*overflow:\s*visible/s);
 	assert.match(loraRouting, /Prompt \(LoraManager\)/);
 	assert.doesNotMatch(extension, /ComfyUI\.Aaalice\.BooruTagEditor/);
 });

@@ -11,7 +11,7 @@
 .dom-widget:has(> .bgte-root) {
 	position: relative;
 	min-height: 260px;
-	overflow: hidden;
+	overflow: visible;
 	pointer-events: none !important;
 }
 
@@ -24,7 +24,7 @@
 	box-sizing: border-box;
 	flex-direction: column;
 	gap: 8px;
-	overflow: hidden;
+	overflow: visible;
 	padding: 8px 10px 13px;
 	color: var(--bgte-text);
 	font: 12px/1.35 Inter, system-ui, sans-serif;
@@ -143,6 +143,7 @@
 .bgte-remove:hover:not(:disabled) { border: 0; background: transparent; color: #ff8792; }
 
 .bgte-add {
+	position: relative;
 	display: flex;
 	height: 32px;
 	align-items: center;
@@ -155,6 +156,48 @@
 	pointer-events: auto;
 }
 .bgte-add input { min-width: 0; height: 29px; flex: 1; border: 0; outline: 0; background: transparent; color: var(--bgte-text); }
+
+.bgte-suggestions {
+	position: absolute;
+	top: calc(100% + 5px);
+	right: -1px;
+	bottom: auto;
+	left: -1px;
+	z-index: 50;
+	display: flex;
+	max-height: 280px;
+	flex-direction: column;
+	overflow: hidden;
+	border: 1px solid color-mix(in srgb, var(--bgte-accent) 36%, var(--bgte-border));
+	border-radius: 10px;
+	background: #202329;
+	box-shadow: 0 12px 32px rgb(0 0 0 / 48%);
+	pointer-events: auto;
+}
+.bgte-suggestions[hidden] { display: none; }
+.bgte-suggestion-status { flex: 0 0 auto; padding: 7px 10px; border-bottom: 1px solid var(--bgte-border); color: var(--bgte-muted); font-size: 11px; }
+.bgte-suggestion-list { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; touch-action: pan-y; }
+.bgte-suggestion {
+	--suggestion-color: #62aee8;
+	display: grid;
+	width: 100%;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 2px;
+	padding: 7px 10px;
+	border: 0;
+	border-left: 3px solid color-mix(in srgb, var(--suggestion-color) 65%, transparent);
+	background: transparent;
+	color: var(--bgte-text);
+	text-align: left;
+	cursor: pointer;
+}
+.bgte-suggestion:hover, .bgte-suggestion.is-active { background: color-mix(in srgb, var(--bgte-accent) 14%, #202329); }
+.bgte-suggestion.is-artist { --suggestion-color: #e5a653; }
+.bgte-suggestion.is-copyright { --suggestion-color: #b98bea; }
+.bgte-suggestion.is-character { --suggestion-color: #70c689; }
+.bgte-suggestion.is-meta { --suggestion-color: #a4aab4; }
+.bgte-suggestion-translation { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bgte-suggestion-detail { overflow: hidden; color: var(--bgte-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 
 .bgte-footer { display: flex; min-width: 0; min-height: 20px; align-items: center; justify-content: space-between; gap: 10px; color: var(--bgte-muted); pointer-events: none; }
 .bgte-footer > :first-child { flex: 0 0 auto; color: color-mix(in srgb, var(--bgte-accent) 65%, #fff); }

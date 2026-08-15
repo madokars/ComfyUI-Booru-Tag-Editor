@@ -1,6 +1,6 @@
 [project]
 name = "comfyui-booru-gallery-tag-editor"
-version = "1.0.4"
+version = "1.0.5"
 description = "Standalone live tag editor for Aaalice Booru Gallery"
 requires-python = ">=3.10"
 dependencies = []

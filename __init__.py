@@ -22,12 +22,14 @@ MAX_TAG_LENGTH = 512
 MAX_PROMPT_LENGTH = 100_000
 TRANSLATE_API = "/booru-gallery-tag-editor/translate"
 LOCAL_TRANSLATE_API = "/booru-gallery-tag-editor/local-translations"
+TAG_SEARCH_API = "/booru-gallery-tag-editor/tag-search"
 GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 LOCAL_TRANSLATION_PATH = Path(__file__).resolve().parent / "data" / "danbooru-tags.zh.csv"
 MAX_TRANSLATION_TAGS = 100
 _CACHE_LIMIT = 4096
 _translation_cache: OrderedDict[str, str] = OrderedDict()
 _local_translation_map: dict[str, str] | None = None
+_local_tag_rows: list[tuple[str, str, str, int]] | None = None
 _routes_registered = False
 
 
@@ -138,10 +140,11 @@ def _local_tag_key(value: Any) -> str:
 
 
 def _load_local_translation_map() -> dict[str, str]:
-    global _local_translation_map
-    if _local_translation_map is not None:
+    global _local_translation_map, _local_tag_rows
+    if _local_translation_map is not None and _local_tag_rows is not None:
         return _local_translation_map
-    translations: dict[str, str] = {}
+    records: dict[str, tuple[str, str, str, int]] = {}
+    order: list[str] = []
     conflicts: set[str] = set()
     with LOCAL_TRANSLATION_PATH.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
@@ -152,19 +155,43 @@ def _load_local_translation_map() -> dict[str, str]:
             translation = str(row.get("tag_zh") or "").strip()
             if not key or not translation or key in conflicts:
                 continue
-            previous = translations.get(key)
-            if previous is None or previous == translation:
-                translations[key] = translation
+            previous = records.get(key)
+            if previous is None:
+                category = str(row.get("category") or "general").strip().casefold()
+                if category not in {"artist", "copyright", "character", "general", "meta"}:
+                    category = "general"
+                try:
+                    post_count = max(0, int(row.get("post_count") or 0))
+                except (TypeError, ValueError):
+                    post_count = 0
+                records[key] = (str(row.get("tag_en") or "").strip(), translation, category, post_count)
+                order.append(key)
+            elif previous[1] == translation:
+                continue
             else:
                 conflicts.add(key)
-                translations.pop(key, None)
-    _local_translation_map = translations
-    return translations
+                records.pop(key, None)
+    _local_tag_rows = [records[key] for key in order if key in records]
+    _local_translation_map = {_local_tag_key(tag_en): tag_zh for tag_en, tag_zh, _category, _count in _local_tag_rows}
+    return _local_translation_map
 
 
 def local_translate(tags: list[str]) -> dict[str, str]:
     translations = _load_local_translation_map()
     return {tag: translations[key] for tag in tags if (key := _local_tag_key(tag)) in translations}
+
+
+def search_local_tags(query: str) -> list[dict[str, Any]]:
+    terms = tuple(dict.fromkeys(part.casefold() for part in str(query or "").split() if part))
+    if not terms:
+        return []
+    _load_local_translation_map()
+    assert _local_tag_rows is not None
+    return [
+        {"text": tag_en, "translation": tag_zh, "category": category, "post_count": post_count}
+        for tag_en, tag_zh, category, post_count in _local_tag_rows
+        if all(term in tag_zh.casefold() for term in terms)
+    ]
 
 
 def _translation_text(payload: Any) -> str:
@@ -237,6 +264,24 @@ async def local_translate_route(request: web.Request) -> web.Response:
         return web.json_response({"error": type(exc).__name__, "message": str(exc)}, status=500)
 
 
+async def tag_search_route(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("request body must be a JSON object")
+        query = body.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string")
+        if len(query.strip()) > 64:
+            raise ValueError("query must contain at most 64 characters")
+        results = search_local_tags(query)
+        return web.json_response({"query": query.strip(), "count": len(results), "results": results})
+    except ValueError as exc:
+        return web.json_response({"error": type(exc).__name__, "message": str(exc)}, status=400)
+    except (OSError, csv.Error, RuntimeError) as exc:
+        return web.json_response({"error": type(exc).__name__, "message": str(exc)}, status=500)
+
+
 def _register_routes() -> None:
     global _routes_registered
     if _routes_registered:
@@ -245,6 +290,7 @@ def _register_routes() -> None:
 
     PromptServer.instance.routes.post(TRANSLATE_API)(translate_route)
     PromptServer.instance.routes.post(LOCAL_TRANSLATE_API)(local_translate_route)
+    PromptServer.instance.routes.post(TAG_SEARCH_API)(tag_search_route)
     _routes_registered = True
 
 
